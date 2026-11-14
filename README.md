@@ -9,14 +9,14 @@ key derived by **Argon2id**. There is no cloud, no sync server and no plaintext
 ever written to disk unless you explicitly ask for it.
 
 ```
-$ java -jar sebook.jar
+$ java -jar sebook.jar mynote.vault
+
 == sebook :: encrypted notebook ==
+vault: F:\sebook\mynote.vault
+password:********
+vault unlocked.
 type .help for commands.
-/
-> .set user tom
-set user  [dirty]
-  [val ] user = tom
-> .save
+/> .help
 ```
 
 - **One file, fully encrypted.** The whole notebook is a single opaque blob.
@@ -51,7 +51,7 @@ set user  [dirty]
 in `lib/`.
 
 ```powershell
-git clone <your-repo-url> sebook
+git clone https://github.com/xhdow/sebook.git sebook
 cd sebook
 .\build.ps1                 # compiles and produces dist\sebook.jar
 java -jar dist\sebook.jar   # creates/opens .\sebook.vault
