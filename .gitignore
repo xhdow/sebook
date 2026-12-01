@@ -16,3 +16,7 @@ export-*.json
 .vscode/
 .DS_Store
 Thumbs.db
+
+todo
+todo.*
+
