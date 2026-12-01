@@ -292,7 +292,9 @@ REPL 命令（均以 `.` 开头；带空格的值需双引号；别名在括号�
 | `.help` (`.h` `.?`) | 帮助 |
 | `.cd <path\|name>`（无参数=回根） | 进入目录并列出内容；支持 `/a/b`、`a/b`、`..`、`.` 与模糊名；值不可进入 |
 | `.pwd` | 打印当前路径 |
-| `.ls` / `.ll` | 列出子目录与值；`.ll` 附时间戳且不截断 |
+| `.ls` / `.ll` | 列出子目录与值；`.ll` 附时间戳（值同样截断为单行） |
+| `.get <path\|name>` (`.cat`) | 完整打印单个值：不截断、保留换行、文本不加 JSON 引号；目标为目录时只报告目录信息 |
+| `.grep <text>` | 列出全库中正文包含 `text`（忽略大小写）的所有值的路径 |
 | `.set <key> <value>` | 设置值（文本原样存储），随后列出当前节点 |
 | `.rm <name> [--force]` (`.rmdir`) | 删值或目录（目录默认需确认，`--force` 跳过） |
 | `.mkdir <name>` | 建子目录 |
@@ -307,6 +309,9 @@ REPL 命令（均以 `.` 开头；带空格的值需双引号；别名在括号�
 
 ```java
 public static String generatePassword(int length); // SecureRandom，含小写/大写/数字/符号各≥1
+public static String renderValue(NodeTree tree, String target) throws NodeTreeException;
+                                                    // 按 .get 的规则解析并渲染完整值（不截断、保留换行；
+                                                    // 目录返回 "<dir /path>"）
 static String[] tokenize(String line);             // 按空白切分，支持双引号（包私有）
 ```
 

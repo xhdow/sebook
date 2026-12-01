@@ -42,6 +42,7 @@ public final class SelfCheck {
         mergeIsAtomicAndPlain();
         passwordGenerator();
         vaultInspect();
+        getFullValue();
         System.out.println();
         System.out.println("passed=" + passed + " failed=" + failed);
         if (failed > 0) {
@@ -521,5 +522,41 @@ public final class SelfCheck {
         check("inspect total length", h.totalLen() == enc.length);
         checkThrows("inspect rejects short data", VaultException.class,
                 () -> Vault.inspect(new byte[10]));
+    }
+
+    // ---------------- .get / .grep ----------------
+
+    private static void getFullValue() throws Exception {
+        NodeTree t = new NodeTree();
+        StringBuilder longText = new StringBuilder();
+        for (int i = 0; i < 200; i++) {
+            longText.append('x');
+        }
+        longText.append("-tail");
+        String value = longText.toString();
+        t.mkdir("work");
+        t.set("root", JsonNodeFactory.instance.textNode("alpha"));
+        t.cd("work");
+        t.set("long", JsonNodeFactory.instance.textNode(value));
+        t.set("multi", JsonNodeFactory.instance.textNode("line1\nline2"));
+
+        check(".get does not truncate long text",
+                sebook.cli.SebookCli.renderValue(t, "long").equals(value),
+                sebook.cli.SebookCli.renderValue(t, "long"));
+        check(".get keeps line breaks",
+                sebook.cli.SebookCli.renderValue(t, "multi").equals("line1\nline2"));
+        check(".get resolves an absolute path",
+                sebook.cli.SebookCli.renderValue(t, "/work/long").equals(value));
+        check(".get finds a value in an ancestor from a child node",
+                sebook.cli.SebookCli.renderValue(t, "root").equals("alpha"));
+        check(".get writes a directory as a directory",
+                sebook.cli.SebookCli.renderValue(t, "/work").equals("<dir /work>"),
+                sebook.cli.SebookCli.renderValue(t, "/work"));
+        checkThrows("get rejects an unknown name", NodeTreeException.class,
+                () -> sebook.cli.SebookCli.renderValue(t, "nope"));
+        check("get leaves the working node alone", t.pwd().equals("/work"));
+        long tsBefore = t.entry("long").path(NodeTree.TS).asLong();
+        sebook.cli.SebookCli.renderValue(t, "long");
+        check("get does not touch timestamps", t.entry("long").path(NodeTree.TS).asLong() == tsBefore);
     }
 }

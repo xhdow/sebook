@@ -8,9 +8,11 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
@@ -201,8 +203,11 @@ public final class SebookCli {
                 return false;
             }
             case ".pwd" -> { out.println(tree.pwd()); return false; }
-            case ".ls", ".ll" -> { list(cmd.equals(".ll")); return false; }
+            case ".ls" -> { list(false); return false; }
+            case ".ll" -> { list(true); return false; }
+            case ".grep" -> { requireArgs(cmd, args, 1); doGrep(args[0]); return false; }
             case ".set" -> { requireArgs(cmd, args, 2); doSet(args); return false; }
+            case ".get", ".cat" -> { requireArgs(cmd, args, 1); doGet(args[0]); return false; }
             // .rm deletes a value or a directory; the target's own kind decides
             case ".rm", ".rmdir" -> { requireArgs(cmd, args, 1); doDelete(args); return false; }
             case ".mkdir" -> { requireArgs(cmd, args, 1); doMkdir(args[0]); return false; }
@@ -514,20 +519,244 @@ public final class SebookCli {
             JsonNode entry = tree.entry(k);
             long ts = entry.path(NodeTree.TS).asLong();
             JsonNode v = entry.get(NodeTree.VAL);
-            // .ls and .ll differ only in truncation and timestamps, never in
-            // how a value is rendered: text is shown as-is in both
-            String shown = longFormat ? full(v) : preview(v);
-            out.println("  [val ] " + k + " = " + shown + (longFormat ? "   ts=" + fmtTs(ts) : ""));
+            // both .ls and .ll squeeze values to one line: a long or multi-line
+            // value in the list would wreck the columns. .get prints it whole.
+            out.println("  [val ] " + k + " = " + preview(v) + (longFormat ? "   ts=" + fmtTs(ts) : ""));
         }
     }
 
-    /** Renders a value payload without JSON quoting: text as-is, other JSON verbatim. */
-    private static String full(JsonNode v) {
-        return v == null || v.isNull() ? "(null)" : v.isTextual() ? v.asText() : v.toPrettyString();
+    /**
+     * Prints one entry with its complete, untruncated payload. Unlike
+     * {@link #list(boolean)} nothing is shortened and line breaks are kept, so
+     * this is the way to read a value that {@code .ls} only previews.
+     */
+    /**
+     * Renders {@code target} exactly as {@code .get} prints it: the payload's
+     * full text with nothing truncated and line breaks kept, or
+     * {@code "<dir /path>"} when the target is a directory.
+     *
+     * <p>Useful for tooling that needs a value in full without parsing the
+     * REPL's listing output.</p>
+     *
+     * @throws NodeTreeException if the path cannot be resolved
+     */
+    public static String renderValue(NodeTree tree, String target) throws NodeTreeException {
+        Segment found = resolveTarget(tree, target);
+        if (NodeTree.isDirectory(found.node())) {
+            return "<dir " + found.path() + ">";
+        }
+        JsonNode payload = found.payload();
+        return payload == null || payload.isNull() ? "(null)"
+                : payload.isTextual() ? payload.asText() : payload.toPrettyString();
     }
 
+    private void doGet(String target) throws NodeTreeException {
+        Segment found = resolveTarget(tree, target);
+        long ts = found.node().path(NodeTree.TS).asLong();
+        JsonNode payload = found.payload();
+        if (NodeTree.isDirectory(found.node())) {
+            int n = childCount(found.node());
+            out.println("directory " + found.path() + "   ts=" + fmtTs(ts)
+                    + "   (" + n + (n == 1 ? " entry" : " entries") + " below)");
+            out.println("use .ll inside it to list its contents; .export writes the whole notebook");
+            return;
+        }
+        out.println(found.path() + "   ts=" + fmtTs(ts) + "   (" + describePayload(payload) + ")");
+        if (payload == null || payload.isNull()) {
+            out.println("(null)");
+        } else if (payload.isTextual()) {
+            // text is the common case and is printed bare, never JSON-quoted
+            out.println(payload.asText());
+        } else {
+            out.println(payload.toPrettyString());
+        }
+    }
+
+    /**
+     * Searches every value (case-insensitive) for text matching {@code query}.
+     * Text payloads match on their content; other JSON payloads match on their
+     * compact serialisation, which also finds numbers, booleans and keys.
+     */
+    private void doGrep(String query) throws NodeTreeException {
+        String needle = query.toLowerCase(Locale.ROOT);
+        List<String> hits = new ArrayList<>();
+        for (String path : allValuePaths(tree.resolvePathExact("/"))) {
+            JsonNode payload = NodeTree.payload(tree.nodeAt(path));
+            if (corpusOf(payload).toLowerCase(Locale.ROOT).contains(needle)) {
+                hits.add(path);
+            }
+        }
+        if (hits.isEmpty()) {
+            out.println("no value matches " + query);
+            return;
+        }
+        hits.sort(String::compareTo);
+        out.println(hits.size() + " value" + (hits.size() == 1 ? "" : "s") + " matching " + query + ":");
+        for (String path : hits) {
+            JsonNode node = tree.nodeAt(path);
+            JsonNode payload = NodeTree.payload(node);
+            String oneLine = preview(payload).replace('\n', ' ');
+            out.println("  " + path + " = " + oneLine);
+        }
+        out.println("use .get <path> to read a value in full");
+    }
+
+    private static String corpusOf(JsonNode payload) {
+        if (payload == null) {
+            return "";
+        }
+        return payload.isTextual() ? payload.asText() : payload.toString();
+    }
+
+    /**
+     * Absolute paths of every value reachable from the directory at
+     * {@code dir}, in path order.
+     */
+    private List<String> allValuePaths(List<String> dir) throws NodeTreeException {
+        List<String> out = new ArrayList<>();
+        String base = treePathOf(dir);
+        ObjectNode node = tree.nodeAt(base);
+        for (Map.Entry<String, JsonNode> e : node.properties()) {
+            String name = e.getKey();
+            if (name.equals(NodeTree.TS) || name.equals(NodeTree.NT) || name.equals(NodeTree.VAL)) {
+                continue;
+            }
+            String child = joinPath(base, name);
+            if (NodeTree.isValue(e.getValue())) {
+                out.add(child);
+            } else if (NodeTree.isDirectory(e.getValue())) {
+                out.addAll(allValuePaths(append(dir, name)));
+            }
+        }
+        return out;
+    }
+
+    private static List<String> append(List<String> dir, String name) {
+        List<String> next = new ArrayList<>(dir);
+        next.add(name);
+        return next;
+    }
+
+    /** Number of directories and values at and anywhere below {@code node}. */
+    private static int childCount(ObjectNode node) {
+        int n = 0;
+        for (Map.Entry<String, JsonNode> e : node.properties()) {
+            String name = e.getKey();
+            if (name.equals(NodeTree.TS) || name.equals(NodeTree.NT) || name.equals(NodeTree.VAL)) {
+                continue;
+            }
+            n++;
+            if (NodeTree.isDirectory(e.getValue())) {
+                n += childCount((ObjectNode) e.getValue());
+            }
+        }
+        return n;
+    }
+
+    private static String describePayload(JsonNode payload) {
+        if (payload == null) {
+            return "no payload";
+        }
+        if (payload.isTextual()) {
+            return payload.asText().length() + " chars";
+        }
+        return payload.getNodeType().name().toLowerCase(Locale.ROOT) + ", "
+                + payload.toString().length() + " chars of json";
+    }
+
+    /** An entry found by {@link #resolveTarget}: absolute path plus its node. */
+    private record Segment(String path, ObjectNode node) {
+        JsonNode payload() {
+            return NodeTree.payload(node);
+        }
+    }
+
+    /**
+     * Resolves a path that may end at a value (which {@link NodeTree#cd}
+     * refuses). All but the last segment must be directories. The last segment
+     * is tried exactly first; failing that it is resolved with
+     * {@link NodeTree#match(String)} from the working node and then from each
+     * ancestor, so a bare name finds a value anywhere nearby.
+     */
+    private static Segment resolveTarget(NodeTree tree, String target) throws NodeTreeException {
+        String raw = target.strip();
+        if (raw.isEmpty()) {
+            throw new NodeTreeException("usage: .get <path|name>  (see .help)");
+        }
+        int slash = raw.lastIndexOf('/');
+        String parentPart = slash < 0 ? null : raw.substring(0, slash);
+        String leaf = slash < 0 ? raw : raw.substring(slash + 1);
+        List<String> parentPath = tree.resolve(parentPart);
+        String base = treePathOf(parentPath);
+        if (leaf.isEmpty() || leaf.equals(".") || leaf.equals("..")) {
+            return new Segment(treePathOf(tree.resolve(raw)), tree.nodeAt(raw));
+        }
+        ObjectNode parent = tree.nodeAt(base);
+        JsonNode node = parent.get(leaf);
+        String path = joinPath(base, leaf);
+        if (node == null) {
+            // exact name not in that place: hunt for it near the working node
+            for (List<String> dir : ancestors(parentPath)) {
+                ObjectNode holder = tree.nodeAt(treePathOf(dir));
+                Match m = matchIn(tree, dir, leaf);
+                if (m.kind() == MatchKind.FUZZY_AMBIGUOUS) {
+                    throw new AmbiguousPathException("ambiguous name '" + leaf + "'", m.candidates());
+                }
+                if (!m.isResolved()) {
+                    continue;
+                }
+                node = holder.get(m.matched());
+                path = joinPath(treePathOf(dir), m.matched());
+                break;
+            }
+        }
+        if (node == null || !node.isObject()) {
+            throw new NodeTreeException("no such value or directory: '" + target + "'");
+        }
+        return new Segment(path, (ObjectNode) node);
+    }
+
+    /** The given directory first, then each of its ancestors up to the root. */
+    private static List<List<String>> ancestors(List<String> dir) {
+        List<List<String>> out = new ArrayList<>();
+        for (int i = dir.size(); i >= 0; i--) {
+            out.add(dir.subList(0, i));
+        }
+        return out;
+    }
+
+    /**
+     * Fuzzy-matches {@code name} among the children of {@code dir}. NodeTree
+     * only matches the working node, so this briefly changes directory and
+     * restores it; navigation never modifies the tree.
+     */
+    private static Match matchIn(NodeTree tree, List<String> dir, String name) throws NodeTreeException {
+        String saved = tree.pwd();
+        try {
+            tree.cd(treePathOf(dir));
+            return tree.match(name);
+        } finally {
+            tree.cd(saved);
+        }
+    }
+
+    /** Mirrors NodeTree's internal path rendering: "/" or "/a/b". */
+    private static String treePathOf(List<String> segments) {
+        return segments.isEmpty() ? "/" : "/" + String.join("/", segments);
+    }
+
+    private static String joinPath(String base, String name) {
+        return base.equals("/") ? "/" + name : base + "/" + name;
+    }
+
+    /**
+     * One-line, shortened rendering of a value for the listing: text as-is,
+     * other JSON compact, long values cut at 60 characters and line breaks
+     * escaped. {@code .get} uses {@link #renderValue} instead, which keeps the
+     * payload whole.
+     */
     private static String preview(JsonNode v) {
-        String s = full(v);
+        String s = v == null || v.isNull() ? "(null)" : v.isTextual() ? v.asText() : v.toString();
         if (s.length() > 60) {
             s = s.substring(0, 57) + "...";
         }
@@ -553,7 +782,12 @@ public final class SebookCli {
                   .pwd                print current path
                   .ls                 list subdirectories and values of current node
                   .ll                 same as .ls with each node's own timestamp
-                                      and untruncated values
+                                      (values stay shortened; use .get for the
+                                      full text)
+                  .get <path|name>    print one value in full: no truncation, line
+                                      breaks kept, never JSON-quoted (alias .cat)
+                  .grep <text>        show the path of every value containing text
+                                      anywhere in the notebook
                 editing
                   .set <key> <value>  set a value; stored as text exactly as typed,
                                       then the current node is listed

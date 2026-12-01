@@ -80,7 +80,9 @@ Build flags:
 | `.cd <path\|name>` | change directory and list its contents; absolute (`/a/b`), relative (`a/b`), `..`, `.`; fuzzy names allowed; values cannot be entered |
 | `.pwd` | print the current path |
 | `.ls` | list subdirectories and values of the current node |
-| `.ll` | like `.ls`, plus each node's own timestamp and untruncated values |
+| `.ll` | like `.ls`, plus each node's own timestamp (values stay shortened) |
+| `.get <path\|name>` (`.cat`) | print one value in full: nothing truncated, line breaks kept, text never JSON-quoted; a directory is reported instead of printed |
+| `.grep <text>` | list the path of every value in the notebook containing `text` (case-insensitive) |
 | `.set <key> <value>` | set a value, stored as text exactly as typed; the node is listed afterwards |
 | `.rm <name> [--force]` | delete a value, or a directory and everything below it (asks first) |
 | `.mkdir <name>` | create a subdirectory |
@@ -94,6 +96,9 @@ Build flags:
 Notes:
 
 - Values with spaces must be quoted: `.set title "my long title"`.
+- `.ls` shortens long values to one line. Use `.get <name>` to print a value in
+  full (line breaks included); a bare name is looked up in the current node and
+  then in its ancestors, with the usual fuzzy matching.
 - `.set` stores text verbatim, so `000888` stays `000888`.
 - `.save` asks for the password twice; if the two entries differ, or the freshly
   written ciphertext cannot be decrypted again with it, nothing is written.
